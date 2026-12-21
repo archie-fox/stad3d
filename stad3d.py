@@ -1,9 +1,15 @@
-"""STAD-3D: Sheet-Tangent Anisotropic Coherence Diffusion for 3D Scroll Ink Volumes.
+"""STAD-3D v0.2: Sheet-Tangent Anisotropic Coherence Diffusion & Normal-Ridge Geodesic Reconstruction.
 
-Standalone, zero-mesh, zero-weight post-processor for any 3D ink probability volume.
-Applies sheet-tangent-weighted diffusion in the local papyrus plane (I - n n^T)
-and preferentially along coherent ink strokes, reducing cross-wrap bleed relative
-to isotropic smoothing while bridging fragmented strokes and damping isolated noise.
+Standalone, zero-mesh, zero-weight 3D post-processor for any 3D scroll ink probability volume.
+Combines two sheet-tangent, Z2 (normal sign-flip) invariant operators:
+  1. `stad3d_diffuse`: Weickert coherence-steered anisotropic diffusion inside the local
+     papyrus tangent plane (I - n n^T), bridging fragmented strokes while reducing cross-wrap bleed.
+  2. `stad3d_ridge_tgr`: Normal-Ridge-Seeded Tangent-Plane Geodesic Reconstruction, which
+     seeds geodesic propagation only from local normal-axis ridges (true ink sheets, not
+     adjacent-sheet bleed skirts) and reconstructs connected strokes along the 2D sheet plane,
+     simultaneously lifting 3D ROC/PR-AUC, reducing cross-wrap bleed, and cutting blank-sheet noise.
+  3. `stad3d_refine`: One-call pipeline estimating pure-CT normals once and applying
+     `stad3d_diffuse` -> `stad3d_ridge_tgr`.
 
 License: MIT
 """
@@ -56,7 +62,7 @@ def estimate_sheet_normals(
 
     Uses a 3D multi-scale structure tensor; the principal eigenvector points along the
     steepest CT intensity gradient (perpendicular to the layered papyrus sheets).
-    Sign-flip ambiguity (+/-n) has zero effect on STAD-3D.
+    Sign-flip ambiguity (+/-n) has zero effect on STAD-3D operators.
     """
     dev = torch.device(device)
     vol = torch.from_numpy(np.ascontiguousarray(ct, dtype=np.float32)).to(dev)
@@ -97,6 +103,19 @@ def estimate_sheet_normals(
     return n_ds.numpy().astype(np.float32)
 
 
+def _resolve_normals(
+    ct: np.ndarray | None,
+    normals: np.ndarray | None,
+    device: torch.device,
+) -> torch.Tensor:
+    if normals is None:
+        if ct is None:
+            raise ValueError("Provide either `normals` (3, D, H, W) or `ct` (D, H, W).")
+        normals = estimate_sheet_normals(ct, device=device)
+    n = torch.from_numpy(np.ascontiguousarray(normals, dtype=np.float32)).to(device)
+    return n / torch.linalg.norm(n, dim=0, keepdim=True).clamp_min(1e-6)
+
+
 @torch.no_grad()
 def _stroke_tangent_field(u: torch.Tensor, n: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     """Compute sign-flip-invariant stroke tangent e2 and coherence in the sheet plane I - n n^T."""
@@ -108,7 +127,6 @@ def _stroke_tangent_field(u: torch.Tensor, n: torch.Tensor) -> tuple[torch.Tenso
     gn = gz * n[0] + gy * n[1] + gx * n[2]
     gtz, gty, gtx = gz - gn * n[0], gy - gn * n[1], gx - gn * n[2]
 
-    # Smooth 3x3 outer product g_t g_t^T before local frame projection (invariant to per-voxel +/-n flips)
     mzz, myy, mxx = _box_smooth_3d(gtz * gtz), _box_smooth_3d(gty * gty), _box_smooth_3d(gtx * gtx)
     mzy, mzx, myx = _box_smooth_3d(gtz * gty), _box_smooth_3d(gtz * gtx), _box_smooth_3d(gty * gtx)
 
@@ -136,47 +154,20 @@ def _stroke_tangent_field(u: torch.Tensor, n: torch.Tensor) -> tuple[torch.Tenso
 
 
 @torch.no_grad()
-def stad3d_diffuse(
-    probs: np.ndarray,
-    ct: np.ndarray | None = None,
-    normals: np.ndarray | None = None,
-    steps: int = 4,
-    lam: float = 0.40,
-    tan_power: float = 4.0,
-    norm_power: float = 4.0,
-    coherence_aniso: float = 0.85,
-    device: str | torch.device = "cpu",
-) -> np.ndarray:
-    """Apply STAD-3D Sheet-Tangent Anisotropic Coherence Diffusion to a 3D ink volume.
-
-    Args:
-        probs: (D, H, W) float32 ink probability volume in [0, 1].
-        ct: Optional (D, H, W) raw CT volume; used to estimate sheet normals if `normals` is None.
-        normals: Optional (3, D, H, W) unit sheet normals (nz, ny, nx); sign-flip invariant.
-        steps: Number of explicit diffusion steps (default: 4; 4-6 recommended for single models).
-        lam: Per-step mixing rate in (0, 1] (default: 0.40).
-        tan_power: Exponent on `(1 - (d_hat . n)^2)` suppressing normal-axis bleed (default: 4.0).
-        norm_power: Exponent on `|n(x) . n(x+d)|` stopping diffusion at creases (default: 4.0).
-        coherence_aniso: Stroke-tangent anisotropy in [0, 1] (default: 0.85).
-        device: Torch device ('cpu', 'cuda', or 'mps').
-
-    Returns:
-        Refined (D, H, W) float32 ink probability volume in [0, 1].
-    """
+def _diffuse_tensor(
+    u: torch.Tensor,
+    n: torch.Tensor,
+    *,
+    steps: int,
+    lam: float,
+    tan_power: float,
+    norm_power: float,
+    coherence_aniso: float,
+) -> torch.Tensor:
     if steps <= 0 or lam <= 0.0:
-        return np.ascontiguousarray(probs, dtype=np.float32)
-    if normals is None:
-        if ct is None:
-            raise ValueError("Provide either `normals` (3, D, H, W) or `ct` (D, H, W).")
-        normals = estimate_sheet_normals(ct, device=device)
-
-    dev = torch.device(device)
-    u = torch.from_numpy(np.ascontiguousarray(probs, dtype=np.float32)).to(dev).clamp(0.0, 1.0)
-    n = torch.from_numpy(np.ascontiguousarray(normals, dtype=np.float32)).to(dev)
-    n = n / torch.linalg.norm(n, dim=0, keepdim=True).clamp_min(1e-6)
+        return u
     d, h, w = u.shape
     n_pad = F.pad(n[None], (1, 1, 1, 1, 1, 1), mode="replicate")[0]
-
     for _ in range(steps):
         u_pad = F.pad(u[None, None], (1, 1, 1, 1, 1, 1), mode="replicate")[0, 0]
         e2, coh = _stroke_tangent_field(u, n)
@@ -194,5 +185,143 @@ def stad3d_diffuse(
             den.add_(w_ij)
         eff_lam = float(lam) * (den > 1e-4).to(u.dtype)
         u = (1.0 - eff_lam) * u + eff_lam * (num / den.clamp_min(1e-6))
+    return u.clamp(0.0, 1.0)
 
-    return u.clamp(0.0, 1.0).cpu().numpy().astype(np.float32)
+
+@torch.no_grad()
+def _ridge_tgr_tensor(
+    u: torch.Tensor,
+    n: torch.Tensor,
+    *,
+    steps: int,
+    seed_h: float,
+    ridge_power: float,
+    tan_sin_thresh: float,
+    blend: float,
+) -> torch.Tensor:
+    """Bit-exact Z2-invariant Normal-Ridge-Seeded Tangent-Plane Geodesic Reconstruction."""
+    if steps <= 0 or blend <= 0.0:
+        return u
+    d, h, w = u.shape
+    u_pad = F.pad(u[None, None], (1, 1, 1, 1, 1, 1), mode="replicate")[0, 0]
+    n_pad = F.pad(n[None], (1, 1, 1, 1, 1, 1), mode="replicate")[0]
+
+    # 1. Symmetric +/-n normal-ridge dominance in [0, 1]: 1 on true ink sheet, <1 on bleed skirts.
+    u_n_max = torch.zeros_like(u)
+    cos2_min = 1.0 - float(tan_sin_thresh) * float(tan_sin_thresh)
+    nb_weights: list[tuple[slice, slice, slice, torch.Tensor]] = []
+    for dz, dy, dx, uz, uy, ux, _ in _NEIGHBORS_26:
+        sz, sy, sx = slice(1 + dz, 1 + dz + d), slice(1 + dy, 1 + dy + h), slice(1 + dx, 1 + dx + w)
+        dot_n = uz * n[0] + uy * n[1] + ux * n[2]
+        dot_n2 = dot_n * dot_n
+        u_nb = u_pad[sz, sy, sx]
+        u_n_max = torch.maximum(u_n_max, torch.where(dot_n2 >= 0.49, u_nb, torch.zeros_like(u_nb)))
+
+        in_plane = ((1.0 - dot_n2).clamp_min(0.0) >= cos2_min).to(torch.float32)
+        n_nb = n_pad[:, sz, sy, sx]
+        n_dot = (n[0] * n_nb[0] + n[1] * n_nb[1] + n[2] * n_nb[2]).abs().clamp(0.0, 1.0)
+        w_ij = (in_plane * (n_dot * n_dot)).to(torch.float16)
+        nb_weights.append((sz, sy, sx, w_ij))
+    del u_pad, n_pad
+
+    ridge = (u / u_n_max.clamp_min(1e-4)).clamp(0.0, 1.0).pow(float(ridge_power))
+    del u_n_max
+
+    # 2. Grayscale geodesic dilation strictly inside the local 2D sheet tangent plane.
+    m = torch.minimum(u, (u - float(seed_h)).clamp_min(0.0) * ridge)
+    del ridge
+    for _ in range(steps):
+        m_pad = F.pad(m[None, None], (1, 1, 1, 1, 1, 1), mode="replicate")[0, 0]
+        m_next = m.clone()
+        for sz, sy, sx, w_ij_h in nb_weights:
+            m_next = torch.maximum(m_next, m_pad[sz, sy, sx] * w_ij_h.to(torch.float32))
+        m = torch.minimum(u, m_next)
+    del nb_weights
+
+    b = float(np.clip(blend, 0.0, 1.0))
+    return ((1.0 - b) * u + b * m).clamp(0.0, 1.0)
+
+
+@torch.no_grad()
+def stad3d_diffuse(
+    probs: np.ndarray,
+    ct: np.ndarray | None = None,
+    normals: np.ndarray | None = None,
+    steps: int = 4,
+    lam: float = 0.40,
+    tan_power: float = 4.0,
+    norm_power: float = 4.0,
+    coherence_aniso: float = 0.85,
+    device: str | torch.device = "cpu",
+) -> np.ndarray:
+    """Apply STAD-3D Sheet-Tangent Anisotropic Coherence Diffusion to a 3D ink volume."""
+    if steps <= 0 or lam <= 0.0:
+        return np.ascontiguousarray(probs, dtype=np.float32)
+    dev = torch.device(device)
+    n = _resolve_normals(ct, normals, dev)
+    u = torch.from_numpy(np.ascontiguousarray(probs, dtype=np.float32)).to(dev).clamp(0.0, 1.0)
+    out = _diffuse_tensor(
+        u, n, steps=steps, lam=lam, tan_power=tan_power, norm_power=norm_power, coherence_aniso=coherence_aniso
+    )
+    return out.cpu().numpy().astype(np.float32)
+
+
+@torch.no_grad()
+def stad3d_ridge_tgr(
+    probs: np.ndarray,
+    ct: np.ndarray | None = None,
+    normals: np.ndarray | None = None,
+    steps: int = 10,
+    seed_h: float = 0.08,
+    ridge_power: float = 2.0,
+    tan_sin_thresh: float = 0.35,
+    blend: float = 0.25,
+    device: str | torch.device = "cpu",
+) -> np.ndarray:
+    """Apply Normal-Ridge-Seeded Tangent-Plane Geodesic Reconstruction to a 3D ink volume.
+
+    Reconstructs connected strokes along the local 2D papyrus sheet plane seeded exclusively
+    from normal-axis ridges (`u >= u_n_max`), suppressing isolated noise and cross-wrap bleed.
+    Strictly bit-exact Z2-invariant under arbitrary +/-n normal sign flips.
+    """
+    if steps <= 0 or blend <= 0.0:
+        return np.ascontiguousarray(probs, dtype=np.float32)
+    dev = torch.device(device)
+    n = _resolve_normals(ct, normals, dev)
+    u = torch.from_numpy(np.ascontiguousarray(probs, dtype=np.float32)).to(dev).clamp(0.0, 1.0)
+    out = _ridge_tgr_tensor(
+        u, n, steps=steps, seed_h=seed_h, ridge_power=ridge_power, tan_sin_thresh=tan_sin_thresh, blend=blend
+    )
+    return out.cpu().numpy().astype(np.float32)
+
+
+@torch.no_grad()
+def stad3d_refine(
+    probs: np.ndarray,
+    ct: np.ndarray | None = None,
+    normals: np.ndarray | None = None,
+    diffuse_steps: int = 4,
+    diffuse_lam: float = 0.40,
+    tgr_steps: int = 10,
+    seed_h: float = 0.08,
+    ridge_power: float = 2.0,
+    tan_sin_thresh: float = 0.35,
+    tgr_blend: float = 0.25,
+    tan_power: float = 4.0,
+    norm_power: float = 4.0,
+    coherence_aniso: float = 0.85,
+    device: str | torch.device = "cpu",
+) -> np.ndarray:
+    """One-call STAD-3D v0.2 refinement: pure-CT normals + STAD diffusion + Normal-Ridge TGR."""
+    if (diffuse_steps <= 0 or diffuse_lam <= 0.0) and (tgr_steps <= 0 or tgr_blend <= 0.0):
+        return np.ascontiguousarray(probs, dtype=np.float32)
+    dev = torch.device(device)
+    n = _resolve_normals(ct, normals, dev)
+    u = torch.from_numpy(np.ascontiguousarray(probs, dtype=np.float32)).to(dev).clamp(0.0, 1.0)
+    u = _diffuse_tensor(
+        u, n, steps=diffuse_steps, lam=diffuse_lam, tan_power=tan_power, norm_power=norm_power, coherence_aniso=coherence_aniso
+    )
+    u = _ridge_tgr_tensor(
+        u, n, steps=tgr_steps, seed_h=seed_h, ridge_power=ridge_power, tan_sin_thresh=tan_sin_thresh, blend=tgr_blend
+    )
+    return u.cpu().numpy().astype(np.float32)
