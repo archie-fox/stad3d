@@ -1,19 +1,52 @@
+[build-system]
+requires = ["hatchling>=1.21.0"]
+build-backend = "hatchling.build"
+
 [project]
 name = "stad3d"
-version = "0.2.0"
-description = "Sheet-Tangent Anisotropic Coherence Diffusion and Normal-Ridge Geodesic Reconstruction for 3D scroll ink probability volumes."
+version = "0.3.0"
+description = "Zero-weight, Z2-exact Sheet-Tangent Anisotropic Coherence Diffusion and Normal-Ridge Geodesic Reconstruction for 3D scroll ink probability volumes, with OME-Zarr v2 / TIFF / NPY CLI."
 readme = "README.md"
 license = { text = "MIT" }
+authors = [{ name = "Archie Fox" }]
 requires-python = ">=3.10"
+keywords = ["vesuvius", "ink-detection", "3d", "post-processing", "herculaneum", "zarr", "ct"]
+classifiers = [
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Image Processing",
+]
 dependencies = [
     "numpy>=1.24",
     "torch>=2.0",
+    "tifffile>=2023.7",
+    "numcodecs>=0.12",
 ]
+
+[project.scripts]
+stad3d = "stad3d_cli:main"
 
 [dependency-groups]
 dev = [
-    "pytest>=7.0",
+    "pytest>=8.0",
+    "pillow>=10.0",
 ]
 
-[tool.uv]
-package = false
+[tool.hatch.build.targets.wheel]
+py-modules = ["stad3d", "stad3d_cli"]
+
+[tool.pytest.ini_options]
+testpaths = ["."]
+python_files = ["test_*.py"]
+addopts = "-q"
+
+[tool.ruff]
+target-version = "py310"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W"]
+ignore = ["E501"]

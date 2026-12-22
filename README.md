@@ -1,23 +1,62 @@
-# STAD-3D v0.2: Sheet-Tangent Anisotropic Coherence Diffusion + Normal-Ridge Geodesic Reconstruction
+# STAD-3D v0.3: Sheet-Tangent Anisotropic Diffusion + Normal-Ridge Geodesic Reconstruction
 
-A standalone, zero-mesh, zero-weight 3D post-processor (~330 lines of pure PyTorch/NumPy, MIT) for carbonized papyrus scroll ink probability volumes.
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
 
-## What's New in v0.2
+Standalone, zero-weight, zero-mesh, `Z2`-exact 3D ink post-processor and OME-Zarr/TIFF/NPY CLI (MIT) for Vesuvius Challenge 3D ink probability volumes. Sharpens Greek ink strokes along the local 2D papyrus sheet plane while crushing cross-wrap bleed and blank-papyrus noise using 100% pure-CT structure-tensor normals.
 
-- **Normal-Ridge-Seeded Tangent-Plane Geodesic Reconstruction (`stad3d_ridge_tgr`)**:
-  - Real ink sits *on* a papyrus sheet (a local ridge along the sheet normal `+/-n`: `u(x) >= u_n_max(x)`), whereas cross-wrap bleed sits on the adjacent-sheet skirt (`u(x) < u_n_max(x)`).
-  - Weights the geodesic seed by the bit-exact Z2-invariant normal-ridge factor `ridge(x) = clip(u(x) / u_n_max(x), 0, 1)^2` and runs grayscale geodesic reconstruction strictly inside the local 2D sheet tangent plane (`|d_hat . n| <= 0.35`, crease weight `|n(x) . n(j)|^2`).
-  - Runs in **~0.47s per `128^3` cube on 2-thread CPU** (~12-13x faster than 6-step STAD diffusion) while beating 6-step STAD alone on both Rectina M4 and standalone 2.5D foliation predictions.
-- **One-Call Combined Refinement (`stad3d_refine`)**:
-  - Estimates pure-CT structure-tensor normals once and runs `stad3d_diffuse` -> `stad3d_ridge_tgr`, roughly **doubling the 3D ROC-AUC and PR-3D gains** of v0.1 while further cutting cross-wrap bleed (`Nbr50`) and blank-papyrus false positives.
-- **Exact Z2 invariance (`n -> +/-n`)**:
-  - `stad3d_ridge_tgr` is bit-exact `0.00e+00` under arbitrary per-voxel random normal sign flips; `stad3d_diffuse` and `stad3d_refine` are Z2-invariant under normal sign flips.
+Companion 2.5D CPU inference engine: **[vesuvius-lite](https://github.com/archie-fox/vesuvius-lite)**.
 
-## Quickstart
+## Real Multi-Scroll 3D Results (Before -> After, 100% Pure-CT Normals)
+
+### 1. Four Real Herculaneum Scrolls: Raw 3D Prediction vs `STAD-3D + Ridge-TGR`
+
+![STAD-3D real multi-scroll before and after ink sharpening](assets/stad3d_real_scrolls_before_after.png)
+
+*Zero weights, zero meshes, zero per-model tuning across 4 distinct scrolls (`PHerc0841`, `PHerc0139`, `PHerc1447` lower-2/3, `PHerc0343P`) on public unmodified MIT models (`evilaliv3/rectina` M4 and `Lamina` 3D). Bridges coherent ink strokes inside the local 2D papyrus sheet plane while suppressing blank-papyrus noise and off-sheet false positives.*
+
+### 2. Orthogonal Cross-Wrap Bleed Suppression (3 Real Scrolls)
+
+![STAD-3D orthogonal cross-wrap bleed suppression](assets/stad3d_xz_bleed_suppression.png)
+
+*Orthogonal cross-sections sliced perpendicular to the stacked papyrus wraps (`PHerc1447` lower-2/3, `PHerc0343P`, `PHerc0814`): the bit-exact `Z2`-invariant normal-ridge factor `ridge(x) = clip(u(x) / u_n_max(x), 0, 1)^2` extinguishes off-sheet bleed skirts while preserving connected ink along the true recto sheet.*
+
+## Install & 1-Command CLI (`stad3d sharpen`)
+
+Supports **OME-Zarr v2** (`.zarr` plain arrays and multiscale `0/` groups with `--crop-zyx`), **multi-page 3D TIFF** (`.tif`/`.tiff`), **`.npy`**, and **`.npz`**, with automatic **3D Hann-blended tiled streaming** for arbitrarily large scroll volumes:
+
+```bash
+uv pip install "git+https://github.com/archie-fox/stad3d.git@v0.3.0"
+
+# Sharpen an OME-Zarr v2 3D ink volume (best accuracy: STAD diffusion + Normal-Ridge TGR)
+stad3d sharpen \
+  --pred pred_3d.zarr \
+  --ct ct_3d.zarr \
+  --out sharpened.zarr
+
+# Ultra-fast CPU mode (~0.47 s per 128^3 cube on 2T CPU: Normal-Ridge TGR only)
+stad3d sharpen \
+  --pred pred_3d.tif \
+  --ct ct_3d.tif \
+  --out sharpened.tif \
+  --mode ridge-tgr
+
+# Crop and sharpen a 128^3 subvolume directly from a full-scroll OME-Zarr v2 store
+stad3d sharpen \
+  --pred full_pred.zarr \
+  --ct full_ct.zarr \
+  --crop-zyx 2048,3072,2560 \
+  --crop-size 128,128,128 \
+  --out crop_sharpened.npy
+```
+
+`stad3d refine` is also provided as an alias for `stad3d sharpen`. Pass `--json` before `sharpen` for machine-readable output, `--from-logits` if your volume stores raw logits, or `--tile-size 128 --overlap 32` to bound RAM on large crops.
+
+## Python API
 
 ```python
 import numpy as np
-from stad3d import stad3d_diffuse, stad3d_ridge_tgr, stad3d_refine
+from stad3d import stad3d_diffuse, stad3d_ridge_tgr, stad3d_refine, stad3d_sharpen_tiled
 
 # probs: (D, H, W) float32 ink probabilities in [0, 1] from any 2.5D/3D ink model
 # ct:    (D, H, W) float32 raw CT subvolume (matching shape)
@@ -25,36 +64,45 @@ from stad3d import stad3d_diffuse, stad3d_ridge_tgr, stad3d_refine
 # Best accuracy + lowest bleed/blank-FP (STAD diffusion + Normal-Ridge TGR):
 refined = stad3d_refine(probs, ct=ct, diffuse_steps=6, tgr_steps=10, device="cpu")
 
-# Ultra-fast CPU mode (~0.47s / 128^3 cube on 2T CPU, Normal-Ridge TGR only):
+# Ultra-fast CPU mode (~0.47 s / 128^3 cube on 2T CPU, Normal-Ridge TGR only):
 fast = stad3d_ridge_tgr(probs, ct=ct, steps=10, seed_h=0.08, blend=0.25, device="cpu")
 
-# Or pass your own precomputed (3, D, H, W) sheet normals (nz, ny, nx):
-refined = stad3d_refine(probs, normals=sheet_normals, diffuse_steps=6, tgr_steps=10, device="cuda")
+# Large volumes with seam-free 3D Hann tiling:
+large = stad3d_sharpen_tiled(probs, ct=ct, tile_size=128, overlap=32, device="cpu")
 ```
 
 ## Benchmark Results (12-Cube Multi-Scroll 3D Eval + 7 Blank-Papyrus Cubes)
 
-Evaluated out-of-the-box with **100% pure-CT structure-tensor normals** (zero external normal models, zero surface meshes, zero per-model tuning, 2-thread CPU):
+Evaluated out-of-the-box on **100% public unmodified models** across 12 labeled real-scroll `128^3` cubes (`PHerc1447` lower-2/3, `PHerc0009B`, `PHerc0343P`, `PHerc0814`) plus 7 blank-papyrus control cubes using **100% pure-CT structure-tensor normals** (zero external normal models, zero surface meshes, zero per-model tuning, 2-thread CPU):
 
-| Public Model (Single, Unmodified) | Variant | 3D ROC-AUC (`Delta`) | Cube W/L/T | 2D ROC-AUC | PR-3D (`Delta`) | Cross-Wrap Bleed (`Nbr50`) | Blank-7 Max Prob | Blank-7 `>=64/255` FPR | 2T CPU ms/cube |
+| Public Model (Unmodified, MIT) | Variant | 3D ROC-AUC (`Delta`) | Cube W/L/T | 2D ROC-AUC | PR-3D (`Delta`) | Cross-Wrap Bleed (`Nbr50`) | Blank-7 Max Prob | Blank-7 `>=64/255` FPR | 2T CPU ms/cube |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Rectina M4** (public community) | Raw | 0.8624 | - | 0.8747 | 0.7999 | 0.1635 | 0.7803 | 6.13% | - |
-| | STAD v0.1 (`6s`) | 0.8682 (+0.0058) | 12/0/0 | **0.8766** | 0.8068 (+0.0069) | 0.1619 (-0.0016) | 0.7550 | 5.81% | 6,506 ms |
+| **Rectina M4** (`evilaliv3/rectina`) | Raw | 0.8624 | - | 0.8747 | 0.7999 | 0.1635 | 0.7803 | 6.13% | - |
+| | STAD (`6s`) | 0.8682 (+0.0058) | 12/0/0 | **0.8766** | 0.8068 (+0.0069) | 0.1619 (-0.0016) | 0.7550 | 5.81% | 6,506 ms |
 | | Ridge-TGR only (`10s`) | 0.8693 (+0.0069) | 8/3/1 | 0.8754 | 0.8055 (+0.0056) | **0.1585 (-0.0050)** | 0.7626 | 5.71% | **521 ms** |
-| | **STAD v0.2 (`6s + Ridge-TGR`)** | **0.8725 (+0.0101)** | 10/2/0 | 0.8762 | **0.8104 (+0.0105)** | 0.1587 (-0.0048) | **0.7397** | **5.29%** | 7,010 ms |
-| **Lamina** (public MIT) | Raw | 0.7251 | - | 0.7619 | 0.6577 | 0.1653 | 0.9725 | 32.58% | - |
-| | STAD v0.1 (`6s`) | 0.7374 (+0.0123) | 11/1/0 | 0.7710 | 0.6731 (+0.0154) | **0.1633 (-0.0020)** | 0.9482 | 31.55% | 5,840 ms |
+| | **STAD-3D (`6s + Ridge-TGR`)** | **0.8725 (+0.0101)** | 10/2/0 | 0.8762 | **0.8104 (+0.0105)** | 0.1587 (-0.0048) | **0.7397** | **5.29%** | 7,010 ms |
+| **Lamina** (public MIT 3D volume) | Raw | 0.7251 | - | 0.7619 | 0.6577 | 0.1653 | 0.9725 | 32.58% | - |
+| | STAD (`6s`) | 0.7374 (+0.0123) | 11/1/0 | 0.7710 | 0.6731 (+0.0154) | **0.1633 (-0.0020)** | 0.9482 | 31.55% | 5,840 ms |
 | | Ridge-TGR only (`10s`) | 0.7289 (+0.0038) | 11/0/1 | 0.7658 | 0.6639 (+0.0062) | 0.1654 (+0.0001) | 0.9525 | 31.33% | **455 ms** |
-| | **STAD v0.2 (`6s + Ridge-TGR`)** | **0.7426 (+0.0175)** | **12/0/0** | **0.7761** | **0.6788 (+0.0211)** | 0.1639 (-0.0014) | **0.9273** | **29.70%** | 6,318 ms |
-| **2.5D Foliation Reader (standalone)** | Raw | 0.8997 | - | 0.9135 | 0.8309 | 0.1064 | 0.9746 | 18.17% | - |
-| | STAD v0.1 (`6s`) | 0.9045 (+0.0048) | 12/0/0 | **0.9154** | 0.8362 (+0.0053) | 0.1045 (-0.0019) | 0.9645 | 18.26% | 6,224 ms |
-| | Ridge-TGR only (`10s`) | 0.9055 (+0.0058) | 11/1/0 | 0.9141 | 0.8354 (+0.0045) | 0.1032 (-0.0032) | 0.9546 | 17.04% | **469 ms** |
-| | **STAD v0.2 (`6s + Ridge-TGR`)** | **0.9096 (+0.0099)** | **12/0/0** | **0.9154** | **0.8398 (+0.0089)** | **0.1020 (-0.0044)** | **0.9445** | **16.80%** | 6,728 ms |
+| | **STAD-3D (`6s + Ridge-TGR`)** | **0.7426 (+0.0175)** | **12/0/0** | **0.7761** | **0.6788 (+0.0211)** | 0.1639 (-0.0014) | **0.9273** | **29.70%** | 6,318 ms |
 
-## Running Tests
+## How It Works
+
+1. **Pure-CT 3D Structure-Tensor Normals (`estimate_sheet_normals`)**: Recovers local papyrus sheet normals `+/-n(x)` directly from raw CT without any surface mesh or neural normal predictor.
+2. **Sheet-Tangent Anisotropic Coherence Diffusion (`stad3d_diffuse`)**: Applies Weickert coherence-steered diffusion strictly inside the local 2D tangent plane `(I - n n^T)` with crease gating `|n(x) . n(j)|^4`, bridging fragmented strokes across noisy pixels without smearing across adjacent wraps.
+3. **Normal-Ridge-Seeded Tangent Geodesic Reconstruction (`stad3d_ridge_tgr`)**: Real ink sits on a local ridge along the sheet normal (`u(x) >= u_n_max(x)`), whereas cross-wrap bleed sits on the adjacent-sheet skirt (`u(x) < u_n_max(x)`). Weighting geodesic seeds by `ridge(x) = clip(u(x) / u_n_max(x), 0, 1)^2` suppresses bleed skirts and isolated blank-sheet noise while preserving connected strokes (`0.00e+00` bit-exact under arbitrary per-voxel `+/-n` normal sign flips).
+
+## What's New in v0.3.0
+
+- **1-command OME-Zarr v2 / TIFF / NPY CLI (`stad3d sharpen`)**: Pure Python + `numcodecs` + `tifffile` I/O supporting plain Zarr v2, OME-Zarr v2 multiscale `0/` groups, `--crop-zyx` windowing, multi-page 3D TIFF, `.npy`, `.npz`, and automatic `uint8`/`float32` scaling.
+- **3D Hann-blended tiled streaming (`stad3d_sharpen_tiled`)**: Seam-free overlapping 3D tiling (`--tile-size 128 --overlap 32`) for full-scroll volumes on bounded RAM.
+- **Multi-scroll real-data visual galleries & 100% public benchmark table**: Added real 4-scroll recto and 3-scroll perpendicular cross-wrap plates and removed all non-public benchmark rows.
+
+## Running Tests & Lint
 
 ```bash
-uv run --with pytest pytest test_stad3d.py
+uvx ruff check .
+OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 uv run --group dev pytest -v
 ```
 
 ## License

@@ -1,4 +1,4 @@
-"""STAD-3D v0.2: Sheet-Tangent Anisotropic Coherence Diffusion & Normal-Ridge Geodesic Reconstruction.
+"""STAD-3D v0.3: Sheet-Tangent Anisotropic Coherence Diffusion & Normal-Ridge Geodesic Reconstruction.
 
 Standalone, zero-mesh, zero-weight 3D post-processor for any 3D scroll ink probability volume.
 Combines two sheet-tangent, Z2 (normal sign-flip) invariant operators:
@@ -8,8 +8,8 @@ Combines two sheet-tangent, Z2 (normal sign-flip) invariant operators:
      seeds geodesic propagation only from local normal-axis ridges (true ink sheets, not
      adjacent-sheet bleed skirts) and reconstructs connected strokes along the 2D sheet plane,
      simultaneously lifting 3D ROC/PR-AUC, reducing cross-wrap bleed, and cutting blank-sheet noise.
-  3. `stad3d_refine`: One-call pipeline estimating pure-CT normals once and applying
-     `stad3d_diffuse` -> `stad3d_ridge_tgr`.
+  3. `stad3d_refine` / `stad3d_sharpen_tiled`: One-call pipeline estimating pure-CT normals once
+     and applying `stad3d_diffuse` -> `stad3d_ridge_tgr` (with optional 3D Hann tiled streaming).
 
 License: MIT
 """
@@ -19,6 +19,8 @@ from __future__ import annotations
 import numpy as np
 import torch
 import torch.nn.functional as F
+
+__version__ = "0.3.0"
 
 # 26-neighbor offsets: (dz, dy, dx, uz, uy, ux, 1 / ||d||)
 _NEIGHBORS_26: tuple[tuple[int, int, int, float, float, float, float], ...] = tuple(
@@ -325,3 +327,126 @@ def stad3d_refine(
         u, n, steps=tgr_steps, seed_h=seed_h, ridge_power=ridge_power, tan_sin_thresh=tan_sin_thresh, blend=tgr_blend
     )
     return u.cpu().numpy().astype(np.float32)
+
+
+def _tile_starts(length: int, tile: int, overlap: int) -> list[int]:
+    if length <= tile:
+        return [0]
+    stride = max(1, tile - overlap)
+    starts = list(range(0, max(1, length - tile + 1), stride))
+    if starts[-1] + tile < length:
+        starts.append(length - tile)
+    return starts
+
+
+def _hann_1d(n: int) -> np.ndarray:
+    if n <= 2:
+        return np.ones(n, dtype=np.float32)
+    return np.maximum(np.hanning(n).astype(np.float32), 1e-3)
+
+
+def stad3d_sharpen_tiled(
+    probs: np.ndarray,
+    ct: np.ndarray | None = None,
+    normals: np.ndarray | None = None,
+    *,
+    mode: str = "refine",
+    tile_size: int = 128,
+    overlap: int = 32,
+    diffuse_steps: int = 6,
+    diffuse_lam: float = 0.40,
+    tgr_steps: int = 10,
+    seed_h: float = 0.08,
+    ridge_power: float = 2.0,
+    tan_sin_thresh: float = 0.35,
+    tgr_blend: float = 0.25,
+    tan_power: float = 4.0,
+    norm_power: float = 4.0,
+    coherence_aniso: float = 0.85,
+    device: str | torch.device = "cpu",
+) -> np.ndarray:
+    """Apply STAD-3D sharpening in single-pass or 3D Hann-blended overlapping tiles for large volumes."""
+    if probs.ndim != 3:
+        raise ValueError(f"Expected 3D (D, H, W) probabilities, got shape {probs.shape}")
+    if ct is not None and ct.shape != probs.shape:
+        raise ValueError(f"CT shape {ct.shape} does not match probs shape {probs.shape}")
+    if normals is not None and normals.shape != (3, *probs.shape):
+        raise ValueError(f"Normals shape {normals.shape} does not match (3, {probs.shape})")
+    if ct is None and normals is None:
+        raise ValueError("Provide either `normals` (3, D, H, W) or `ct` (D, H, W).")
+    if mode not in ("refine", "ridge-tgr", "diffuse"):
+        raise ValueError(f"Unsupported mode {mode!r} (expected 'refine', 'ridge-tgr', or 'diffuse')")
+
+    def _run_patch(p_sub: np.ndarray, ct_sub: np.ndarray | None, n_sub: np.ndarray | None) -> np.ndarray:
+        if mode == "ridge-tgr":
+            return stad3d_ridge_tgr(
+                p_sub,
+                ct=ct_sub,
+                normals=n_sub,
+                steps=tgr_steps,
+                seed_h=seed_h,
+                ridge_power=ridge_power,
+                tan_sin_thresh=tan_sin_thresh,
+                blend=tgr_blend,
+                device=device,
+            )
+        if mode == "diffuse":
+            return stad3d_diffuse(
+                p_sub,
+                ct=ct_sub,
+                normals=n_sub,
+                steps=diffuse_steps,
+                lam=diffuse_lam,
+                tan_power=tan_power,
+                norm_power=norm_power,
+                coherence_aniso=coherence_aniso,
+                device=device,
+            )
+        return stad3d_refine(
+            p_sub,
+            ct=ct_sub,
+            normals=n_sub,
+            diffuse_steps=diffuse_steps,
+            diffuse_lam=diffuse_lam,
+            tgr_steps=tgr_steps,
+            seed_h=seed_h,
+            ridge_power=ridge_power,
+            tan_sin_thresh=tan_sin_thresh,
+            tgr_blend=tgr_blend,
+            tan_power=tan_power,
+            norm_power=norm_power,
+            coherence_aniso=coherence_aniso,
+            device=device,
+        )
+
+    d, h, w = probs.shape
+    ts = int(tile_size)
+    ov = max(0, min(int(overlap), ts - 1)) if ts > 0 else 0
+    if ts <= 0 or (d <= ts and h <= ts and w <= ts):
+        return _run_patch(probs, ct, normals)
+
+    zs = _tile_starts(d, ts, ov)
+    ys = _tile_starts(h, ts, ov)
+    xs = _tile_starts(w, ts, ov)
+
+    acc = np.zeros((d, h, w), dtype=np.float32)
+    wsum = np.zeros((d, h, w), dtype=np.float32)
+
+    for z0 in zs:
+        z1 = min(d, z0 + ts)
+        wz = _hann_1d(z1 - z0)[:, None, None]
+        for y0 in ys:
+            y1 = min(h, y0 + ts)
+            wy = _hann_1d(y1 - y0)[None, :, None]
+            for x0 in xs:
+                x1 = min(w, x0 + ts)
+                wx = _hann_1d(x1 - x0)[None, None, :]
+                win = wz * wy * wx
+                p_sub = probs[z0:z1, y0:y1, x0:x1]
+                ct_sub = ct[z0:z1, y0:y1, x0:x1] if ct is not None else None
+                n_sub = normals[:, z0:z1, y0:y1, x0:x1] if normals is not None else None
+                out_sub = _run_patch(p_sub, ct_sub, n_sub)
+                acc[z0:z1, y0:y1, x0:x1] += out_sub * win
+                wsum[z0:z1, y0:y1, x0:x1] += win
+
+    return np.clip(acc / np.maximum(wsum, 1e-6), 0.0, 1.0).astype(np.float32)
