@@ -1,4 +1,4 @@
-"""Unit and CLI tests for standalone STAD-3D v0.3 (Diffusion + Normal-Ridge TGR + OME-Zarr/TIFF/NPY CLI)."""
+"""Unit and CLI tests for standalone STAD-3D v0.4 (Diffusion + Normal-Ridge TGR + OME-Zarr/TIFF/NPY CLI)."""
 
 from __future__ import annotations
 
@@ -274,6 +274,8 @@ def test_cli_sharpen_ome_zarr_v2_and_crop(tmp_path: Path, capsys: pytest.Capture
             "6",
             "--zarr-chunks",
             "16,16,16",
+            "--voxel-um",
+            "8.64",
             "--threads",
             "2",
         ]
@@ -284,6 +286,12 @@ def test_cli_sharpen_ome_zarr_v2_and_crop(tmp_path: Path, capsys: pytest.Capture
     assert payload["shape"] == [20, 24, 24]
     assert (out_zarr / ".zgroup").is_file()
     assert (out_zarr / "0" / ".zarray").is_file()
+    zattrs = json.loads((out_zarr / ".zattrs").read_text(encoding="utf-8"))
+    ct = zattrs["multiscales"][0]["datasets"][0]["coordinateTransformations"]
+    assert ct == [{"type": "scale", "scale": [8.64, 8.64, 8.64]}]
+    vc3d_meta = json.loads((out_zarr / "meta.json").read_text(encoding="utf-8"))
+    assert vc3d_meta["voxelsize"] == pytest.approx(8.64)
+    assert vc3d_meta["slices"] == 20
 
     arr_back, info_back = load_volume_3d(out_zarr)
     assert arr_back.shape == (20, 24, 24)
@@ -292,9 +300,9 @@ def test_cli_sharpen_ome_zarr_v2_and_crop(tmp_path: Path, capsys: pytest.Capture
 
 
 def test_release_hygiene_version_assets_and_zero_leak() -> None:
-    assert stad3d.__version__ == "0.3.0"
+    assert stad3d.__version__ == "0.4.0"
     pyproject = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert 'version = "0.3.0"' in pyproject
+    assert 'version = "0.4.0"' in pyproject
 
     readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
     referenced = re.findall(r"!\[[^\]]*\]\((assets/[^)]+\.png)\)", readme)
@@ -307,18 +315,26 @@ def test_release_hygiene_version_assets_and_zero_leak() -> None:
             assert im.mode == "RGB"
             assert im.size[0] >= 500 and im.size[1] >= 300
 
-    # Zero-leak guard (no Jan 10 embargo tokens or private paths)
+    # Zero-leak guard (skip virtualenvs/caches; no embargo tokens, non-MIT mentions, or private paths)
+    skip_dirs = {".git", ".venv", "venv", ".pytest_cache", ".ruff_cache", "__pycache__"}
     forbidden = [
         re.compile(r"\bGF\s*" + "v12" + r"\b", re.IGNORECASE),
         re.compile(r"\bBU(?:" + "1[89][0-9]|2[0-9][0-9]" + r")\b", re.IGNORECASE),
-        re.compile(r"\bWave-(?:" + "28|29|3[0-5]" + r")\b", re.IGNORECASE),
+        re.compile(r"\bWave-?(?:" + "28|29|3[0-9]|4[0-9]" + r")\b", re.IGNORECASE),
         re.compile(r"\bIR-" + "Poisson" + r"\b", re.IGNORECASE),
         re.compile("02" + "57"),
         re.compile(r"\b" + "S" + "06" + r"\b"),
         re.compile("Foli" + "ation" + r"\s+" + "Reader", re.IGNORECASE),
+        re.compile("SG-" + "VMC|vmc_" + "demix", re.IGNORECASE),
+        re.compile("Umb" + "Frame|Cal" + "Logit|Atlas" + "TopoNet", re.IGNORECASE),
+        re.compile("mineral_" + "crust|FLP\\s*" + "v[1-9]|reader[-_ ]" + "v5|mg" + "255", re.IGNORECASE),
+        re.compile("CC-BY-" + "NC|Co-Authored-" + "By:", re.IGNORECASE),
         re.compile(r"/(?:Users|home)/[^/\s]+/"),
     ]
     for p in sorted(REPO_ROOT.rglob("*")):
+        rel_parts = p.relative_to(REPO_ROOT).parts
+        if any(part in skip_dirs for part in rel_parts):
+            continue
         if p.is_file() and p.suffix in (".py", ".md", ".toml", ".yml"):
             text = p.read_text(encoding="utf-8")
             for pat in forbidden:

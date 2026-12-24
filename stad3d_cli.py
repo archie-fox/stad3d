@@ -1,4 +1,4 @@
-"""Command-line interface for STAD-3D v0.3 (`stad3d sharpen`).
+"""Command-line interface for STAD-3D v0.4 (`stad3d sharpen`).
 
 Supports 3D OME-Zarr v2 (`.zarr` plain arrays and multiscale groups), multi-page
 3D TIFF (`.tif`/`.tiff`), `.npy`, and `.npz` inputs/outputs with optional
@@ -125,6 +125,7 @@ def save_zarr_v2_volume(
     chunks: tuple[int, int, int] = (64, 64, 64),
     ome_group: bool = False,
     dimension_separator: str = "/",
+    voxel_um: float | None = None,
 ) -> Path:
     """Write a 3D array as a valid Zarr v2 (or OME-Zarr v2 `0/` multiscale group) store."""
     if arr.ndim != 3:
@@ -133,6 +134,7 @@ def save_zarr_v2_volume(
     out_root.mkdir(parents=True, exist_ok=True)
 
     if ome_group:
+        scale_val = float(voxel_um) if (voxel_um is not None and float(voxel_um) > 0.0) else 1.0
         (out_root / ".zgroup").write_text(json.dumps({"zarr_format": 2}, indent=2) + "\n", encoding="utf-8")
         (out_root / ".zattrs").write_text(
             json.dumps(
@@ -146,7 +148,14 @@ def save_zarr_v2_volume(
                                 {"name": "y", "type": "space"},
                                 {"name": "x", "type": "space"},
                             ],
-                            "datasets": [{"path": "0"}],
+                            "datasets": [
+                                {
+                                    "path": "0",
+                                    "coordinateTransformations": [
+                                        {"type": "scale", "scale": [scale_val, scale_val, scale_val]}
+                                    ],
+                                }
+                            ],
                         }
                     ]
                 },
@@ -155,6 +164,23 @@ def save_zarr_v2_volume(
             + "\n",
             encoding="utf-8",
         )
+        if voxel_um is not None and float(voxel_um) > 0.0:
+            (out_root / "meta.json").write_text(
+                json.dumps(
+                    {
+                        "name": out_root.stem,
+                        "type": "vol",
+                        "width": int(arr.shape[2]),
+                        "height": int(arr.shape[1]),
+                        "slices": int(arr.shape[0]),
+                        "voxelsize": float(voxel_um),
+                        "format": "zarr",
+                    },
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
         arr_dir = out_root / "0"
         arr_dir.mkdir(parents=True, exist_ok=True)
     else:
@@ -284,6 +310,7 @@ def save_volume_3d(
     out_dtype: str = "float32",
     ome_group: bool = False,
     zarr_chunks: tuple[int, int, int] = (64, 64, 64),
+    voxel_um: float | None = None,
 ) -> Path:
     """Save a refined 3D probability volume to `.zarr`, multi-page `.tif`/`.tiff`, `.npy`, or `.npz`."""
     p_clip = np.clip(np.asarray(prob, dtype=np.float32), 0.0, 1.0)
@@ -299,7 +326,7 @@ def save_volume_3d(
     out_p = Path(out_path)
     suf = out_p.suffix.lower()
     if suf == ".zarr":
-        return save_zarr_v2_volume(out_arr, out_p, chunks=zarr_chunks, ome_group=ome_group)
+        return save_zarr_v2_volume(out_arr, out_p, chunks=zarr_chunks, ome_group=ome_group, voxel_um=voxel_um)
 
     out_p.parent.mkdir(parents=True, exist_ok=True)
     if suf == ".npy":
@@ -399,6 +426,7 @@ def _cmd_sharpen(args: argparse.Namespace) -> int:
         out_dtype=out_dtype,
         ome_group=ome_group,
         zarr_chunks=zarr_chunks,
+        voxel_um=args.voxel_um,
     )
 
     elapsed_s = round(time.perf_counter() - t0, 3)
@@ -459,6 +487,7 @@ def _add_sharpen_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--crop-size", default="128,128,128", help="Crop D,H,W shape for --crop-zyx (default: 128,128,128).")
     p.add_argument("--zarr-chunks", default="64,64,64", help="Output Zarr chunk size D,H,W (default: 64,64,64).")
     p.add_argument("--ome-zarr", action="store_true", help="Write Zarr output as an OME-Zarr v2 `0/` multiscale group.")
+    p.add_argument("--voxel-um", type=float, default=None, help="Optional isotropic voxel pitch in microns for OME-NGFF scale & VC3D meta.json.")
     p.add_argument("--from-logits", action="store_true", help="Apply sigmoid to raw logit input predictions.")
     p.add_argument(
         "--out-dtype",

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "stad3d"
-version = "0.3.0"
+version = "0.4.0"
 description = "Zero-weight, Z2-exact Sheet-Tangent Anisotropic Coherence Diffusion and Normal-Ridge Geodesic Reconstruction for 3D scroll ink probability volumes, with OME-Zarr v2 / TIFF / NPY CLI."
 readme = "README.md"
 license = { text = "MIT" }

@@ -1,4 +1,4 @@
-# STAD-3D v0.3: Sheet-Tangent Anisotropic Diffusion + Normal-Ridge Geodesic Reconstruction
+# STAD-3D v0.4: Sheet-Tangent Anisotropic Diffusion + Normal-Ridge Geodesic Reconstruction
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
@@ -26,12 +26,13 @@ Companion 2.5D CPU inference engine: **[vesuvius-lite](https://github.com/archie
 Supports **OME-Zarr v2** (`.zarr` plain arrays and multiscale `0/` groups with `--crop-zyx`), **multi-page 3D TIFF** (`.tif`/`.tiff`), **`.npy`**, and **`.npz`**, with automatic **3D Hann-blended tiled streaming** for arbitrarily large scroll volumes:
 
 ```bash
-uv pip install "git+https://github.com/archie-fox/stad3d.git@v0.3.0"
+uv pip install "git+https://github.com/archie-fox/stad3d.git@v0.4.0"
 
 # Sharpen an OME-Zarr v2 3D ink volume (best accuracy: STAD diffusion + Normal-Ridge TGR)
 stad3d sharpen \
   --pred pred_3d.zarr \
   --ct ct_3d.zarr \
+  --voxel-um 8.64 \
   --out sharpened.zarr
 
 # Ultra-fast CPU mode (~0.47 s per 128^3 cube on 2T CPU: Normal-Ridge TGR only)
@@ -92,11 +93,10 @@ Evaluated out-of-the-box on **100% public unmodified models** across 12 labeled 
 2. **Sheet-Tangent Anisotropic Coherence Diffusion (`stad3d_diffuse`)**: Applies Weickert coherence-steered diffusion strictly inside the local 2D tangent plane `(I - n n^T)` with crease gating `|n(x) . n(j)|^4`, bridging fragmented strokes across noisy pixels without smearing across adjacent wraps.
 3. **Normal-Ridge-Seeded Tangent Geodesic Reconstruction (`stad3d_ridge_tgr`)**: Real ink sits on a local ridge along the sheet normal (`u(x) >= u_n_max(x)`), whereas cross-wrap bleed sits on the adjacent-sheet skirt (`u(x) < u_n_max(x)`). Weighting geodesic seeds by `ridge(x) = clip(u(x) / u_n_max(x), 0, 1)^2` suppresses bleed skirts and isolated blank-sheet noise while preserving connected strokes (`0.00e+00` bit-exact under arbitrary per-voxel `+/-n` normal sign flips).
 
-## What's New in v0.3.0
+## What's New in v0.4.0
 
-- **1-command OME-Zarr v2 / TIFF / NPY CLI (`stad3d sharpen`)**: Pure Python + `numcodecs` + `tifffile` I/O supporting plain Zarr v2, OME-Zarr v2 multiscale `0/` groups, `--crop-zyx` windowing, multi-page 3D TIFF, `.npy`, `.npz`, and automatic `uint8`/`float32` scaling.
-- **3D Hann-blended tiled streaming (`stad3d_sharpen_tiled`)**: Seam-free overlapping 3D tiling (`--tile-size 128 --overlap 32`) for full-scroll volumes on bounded RAM.
-- **Multi-scroll real-data visual galleries & 100% public benchmark table**: Added real 4-scroll recto and 3-scroll perpendicular cross-wrap plates and removed all non-public benchmark rows.
+- **OME-NGFF v0.4 `coordinateTransformations` + VC3D `meta.json` (`--voxel-um`)**: Emits standard OME-NGFF scale transforms on OME-Zarr v2 outputs and writes VC3D-compatible `meta.json` when `--voxel-um` is provided.
+- **CI hygiene & expanded release guard**: Fixed `.venv/` traversal in the repo hygiene test and expanded leak checks. See [CHANGELOG.md](CHANGELOG.md) for earlier releases.
 
 ## Running Tests & Lint
 

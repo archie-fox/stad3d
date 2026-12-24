@@ -1,4 +1,4 @@
-"""STAD-3D v0.3: Sheet-Tangent Anisotropic Coherence Diffusion & Normal-Ridge Geodesic Reconstruction.
+"""STAD-3D v0.4: Sheet-Tangent Anisotropic Coherence Diffusion & Normal-Ridge Geodesic Reconstruction.
 
 Standalone, zero-mesh, zero-weight 3D post-processor for any 3D scroll ink probability volume.
 Combines two sheet-tangent, Z2 (normal sign-flip) invariant operators:
@@ -20,7 +20,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 # 26-neighbor offsets: (dz, dy, dx, uz, uy, ux, 1 / ||d||)
 _NEIGHBORS_26: tuple[tuple[int, int, int, float, float, float, float], ...] = tuple(
@@ -314,7 +314,7 @@ def stad3d_refine(
     coherence_aniso: float = 0.85,
     device: str | torch.device = "cpu",
 ) -> np.ndarray:
-    """One-call STAD-3D v0.2 refinement: pure-CT normals + STAD diffusion + Normal-Ridge TGR."""
+    """One-call STAD-3D v0.4 refinement: pure-CT normals + STAD diffusion + Normal-Ridge TGR."""
     if (diffuse_steps <= 0 or diffuse_lam <= 0.0) and (tgr_steps <= 0 or tgr_blend <= 0.0):
         return np.ascontiguousarray(probs, dtype=np.float32)
     dev = torch.device(device)
