@@ -1,11 +1,12 @@
 # STAD-3D v0.4: Sheet-Tangent Anisotropic Diffusion + Normal-Ridge Geodesic Reconstruction
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![CI](https://github.com/archie-fox/stad3d/actions/workflows/ci.yml/badge.svg)](https://github.com/archie-fox/stad3d/actions/workflows/ci.yml)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
 
 Standalone, zero-weight, zero-mesh, `Z2`-exact 3D ink post-processor and OME-Zarr/TIFF/NPY CLI (MIT) for Vesuvius Challenge 3D ink probability volumes. Sharpens Greek ink strokes along the local 2D papyrus sheet plane while crushing cross-wrap bleed and blank-papyrus noise using 100% pure-CT structure-tensor normals.
 
-Companion 2.5D CPU inference engine: **[vesuvius-lite](https://github.com/archie-fox/vesuvius-lite)**.
+Companion tools: **[vesuvius-lite](https://github.com/archie-fox/vesuvius-lite)** (zero-PyTorch 2.5D CPU ink reading engine) and **[sheet-guard](https://github.com/archie-fox/sheet-guard)** (zero-ML pure-CT wrap-switch detection and `.tifxyz` surface-sheet repair).
 
 ## Real Multi-Scroll 3D Results (Before -> After, 100% Pure-CT Normals)
 
