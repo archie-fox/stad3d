@@ -14,7 +14,7 @@ Companion tools: **[vesuvius-lite](https://github.com/archie-fox/vesuvius-lite)*
 
 ![STAD-3D real multi-scroll before and after ink sharpening](assets/stad3d_real_scrolls_before_after.png)
 
-*Zero weights, zero meshes, zero per-model tuning across 4 distinct scrolls (`PHerc0841`, `PHerc0139`, `PHerc1447` lower-2/3, `PHerc0343P`) on public unmodified MIT models (`evilaliv3/rectina` M4 and `Lamina` 3D). Bridges coherent ink strokes inside the local 2D papyrus sheet plane while suppressing blank-papyrus noise and off-sheet false positives.*
+*Zero weights, zero meshes, zero per-model tuning across 4 distinct scrolls (`PHerc0841`, `PHerc0139`, `PHerc1447` lower-2/3, `PHerc0343P`) on external unmodified public models (`evilaliv3/rectina` M4, listed under MIT in upstream root `LICENSE`, and `Lamina` 3D; `stad3d` itself is pure MIT with zero bundled weights or training data). Bridges coherent ink strokes inside the local 2D papyrus sheet plane while suppressing blank-papyrus noise and off-sheet false positives.*
 
 ### 2. Orthogonal Cross-Wrap Bleed Suppression (3 Real Scrolls)
 
@@ -79,7 +79,7 @@ Evaluated out-of-the-box on **100% public unmodified models** across 12 labeled 
 
 | Public Model (Unmodified, MIT) | Variant | 3D ROC-AUC (`Delta`) | Cube W/L/T | 2D ROC-AUC | PR-3D (`Delta`) | Cross-Wrap Bleed (`Nbr50`) | Blank-7 Max Prob | Blank-7 `>=64/255` FPR | 2T CPU ms/cube |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Rectina M4** (`evilaliv3/rectina`) | Raw | 0.8624 | - | 0.8747 | 0.7999 | 0.1635 | 0.7803 | 6.13% | - |
+| **Rectina M4** (`evilaliv3/rectina`, root `LICENSE` MIT) | Raw | 0.8624 | - | 0.8747 | 0.7999 | 0.1635 | 0.7803 | 6.13% | - |
 | | STAD (`6s`) | 0.8682 (+0.0058) | 12/0/0 | **0.8766** | 0.8068 (+0.0069) | 0.1619 (-0.0016) | 0.7550 | 5.81% | 6,506 ms |
 | | Ridge-TGR only (`10s`) | 0.8693 (+0.0069) | 8/3/1 | 0.8754 | 0.8055 (+0.0056) | **0.1585 (-0.0050)** | 0.7626 | 5.71% | **521 ms** |
 | | **STAD-3D (`6s + Ridge-TGR`)** | **0.8725 (+0.0101)** | 10/2/0 | 0.8762 | **0.8104 (+0.0105)** | 0.1587 (-0.0048) | **0.7397** | **5.29%** | 7,010 ms |
@@ -93,6 +93,12 @@ Evaluated out-of-the-box on **100% public unmodified models** across 12 labeled 
 1. **Pure-CT 3D Structure-Tensor Normals (`estimate_sheet_normals`)**: Recovers local papyrus sheet normals `+/-n(x)` directly from raw CT without any surface mesh or neural normal predictor.
 2. **Sheet-Tangent Anisotropic Coherence Diffusion (`stad3d_diffuse`)**: Applies Weickert coherence-steered diffusion strictly inside the local 2D tangent plane `(I - n n^T)` with crease gating `|n(x) . n(j)|^4`, bridging fragmented strokes across noisy pixels without smearing across adjacent wraps.
 3. **Normal-Ridge-Seeded Tangent Geodesic Reconstruction (`stad3d_ridge_tgr`)**: Real ink sits on a local ridge along the sheet normal (`u(x) >= u_n_max(x)`), whereas cross-wrap bleed sits on the adjacent-sheet skirt (`u(x) < u_n_max(x)`). Weighting geodesic seeds by `ridge(x) = clip(u(x) / u_n_max(x), 0, 1)^2` suppresses bleed skirts and isolated blank-sheet noise while preserving connected strokes (`0.00e+00` bit-exact under arbitrary per-voxel `+/-n` normal sign flips).
+
+## Independent Community Adaptation (`RectoKnife-3D` `LN-STAD`)
+
+- [`lucasan123/rectoknife-3d-ink`](https://github.com/lucasan123/rectoknife-3d-ink) (MIT, commit `e162d6a`, Dec 28, 2026) independently adapted `STAD-3D` as `LN-STAD` (substituting the model's **learned 3D normals** rather than `stad3d`'s pure-CT structure-tensor normals).
+- Clean test on unseen `PHerc0841` (`s2+s3`, `56,639` Gold points; `0` training blocks, though `w00` was used for model/step selection): `LN-STAD` improved **5/5 pure-3D models** by `+0.0019` to `+0.0033` (`band_max`) and `+0.0034` to `+0.0073` (`mean3`), and by `+0.0012` to `+0.0017` across 40 random letters (every 95% cluster-bootstrap CI `> 0`).
+- *Overlap note:* `RectoKnife-3D` trained on `30` lower-2/3 `PHerc1447` blocks (`z <= 14,336 < 15,942`), so its clean `LN-STAD` proof is strictly on unseen `PHerc0841` (not `PHerc1447`).
 
 ## What's New in v0.4.0
 
@@ -108,4 +114,4 @@ OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 uv run --group dev pytest -v
 
 ## License
 
-MIT License. See [LICENSE](LICENSE).
+MIT License. See [LICENSE](LICENSE). The `stad3d` codebase ships pure-MIT code with zero bundled model weights and zero bundled training data. External models evaluated in the benchmark remain under their respective upstream terms (`evilaliv3/rectina` M4 is explicitly listed under MIT in upstream root `LICENSE`, Copyright (c) 2026 Giovanni Pellerano; `stad3d` does not evaluate `rectina-m5` or `rectina-m6`).
